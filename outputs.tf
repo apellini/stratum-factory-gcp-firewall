@@ -10,7 +10,7 @@ output "firewall_rule_ids" {
     Example: { "allow-internal" = "projects/stratum-dev-sandbox/global/firewalls/stratum-dev-allow-internal" }
     Keys match the name attributes in the firewall_rules input variable.
   EOT
-  value = { for name, rule in google_compute_firewall.rule : name => rule.id }
+  value       = { for name, rule in google_compute_firewall.rule : name => rule.id }
 }
 
 output "firewall_rule_names" {
@@ -20,5 +20,5 @@ output "firewall_rule_names" {
     Example: { "allow-internal" = "stratum-dev-allow-internal" }
     Keys match the name attributes in the firewall_rules input variable.
   EOT
-  value = { for name, rule in google_compute_firewall.rule : name => rule.name }
+  value       = { for name, rule in google_compute_firewall.rule : name => rule.name }
 }
