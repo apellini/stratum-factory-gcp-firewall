@@ -18,7 +18,8 @@ resource "google_compute_firewall" "rule" {
   network     = var.network
   direction   = each.value.direction
   priority    = each.value.priority
-  description = each.value.description
+  description = each.value.description != "" ? each.value.description : "STRATUM ${var.environment} firewall rule — managed by OpenTofu (stratum-factory-gcp-firewall)"
+  labels      = var.tags
 
   dynamic "allow" {
     for_each = each.value.allow
