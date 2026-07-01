@@ -1,6 +1,7 @@
 # stratum-factory-gcp-firewall/variables.tf
 #
 # FACTORY pattern: all configuration received as input. NOTHING is hardcoded.
+# Every variable carries a strict validation block.
 
 variable "environment" {
   description = "Deployment environment. Must be one of the approved environment names."
@@ -13,7 +14,7 @@ variable "environment" {
 }
 
 variable "project_id" {
-  description = "GCP project ID to deploy into."
+  description = "GCP project ID to deploy into. Must be non-empty with no whitespace."
   type        = string
 
   validation {
@@ -42,36 +43,74 @@ variable "network" {
   }
 }
 
-variable "internal_source_ranges" {
-  description = "CIDR ranges allowed for internal STRATUM service communication (gNMI, SNMP, SSH, NETCONF)."
-  type        = list(string)
-  default     = ["10.0.0.0/8"]
+variable "firewall_rules" {
+  description = <<-EOT
+    List of firewall rules to create. Each entry maps to one google_compute_firewall resource.
+
+    Attributes:
+      name               - (required) Rule identifier appended to name_prefix. Lowercase letters, digits, hyphens; starts with a letter.
+      direction          - (optional, default "INGRESS") INGRESS or EGRESS.
+      priority           - (optional, default 1000) Rule priority.
+      description        - (optional, default "") Human-readable description.
+      allow              - (optional, default []) Allow blocks: { protocol, ports }.
+      deny               - (optional, default []) Deny blocks: { protocol, ports }.
+      source_ranges      - (optional, default []) INGRESS: allowed source CIDRs.
+      destination_ranges - (optional, default []) EGRESS: allowed destination CIDRs.
+      source_tags        - (optional, default []) INGRESS: source network tags.
+      target_tags        - (optional, default []) Target network tags.
+
+    At least one of allow or deny is required per rule.
+    Default [] — no firewall resources created when empty.
+  EOT
+  type = list(object({
+    name        = string
+    direction   = optional(string, "INGRESS")
+    priority    = optional(number, 1000)
+    description = optional(string, "")
+    allow = optional(list(object({
+      protocol = string
+      ports    = optional(list(string), [])
+    })), [])
+    deny = optional(list(object({
+      protocol = string
+      ports    = optional(list(string), [])
+    })), [])
+    source_ranges      = optional(list(string), [])
+    destination_ranges = optional(list(string), [])
+    source_tags        = optional(list(string), [])
+    target_tags        = optional(list(string), [])
+  }))
+  default = []
 
   validation {
-    condition     = length(var.internal_source_ranges) > 0 && alltrue([for cidr in var.internal_source_ranges : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", cidr))])
-    error_message = "internal_source_ranges must be a non-empty list of valid IPv4 CIDR blocks (e.g. [\"10.100.0.0/24\"])."
+    condition     = alltrue([for r in var.firewall_rules : can(regex("^[a-z][a-z0-9-]*$", r.name))])
+    error_message = "Each rule name must start with a lowercase letter and contain only lowercase letters, digits, or hyphens."
   }
-}
-
-variable "vpn_source_ranges" {
-  description = "CIDR ranges allowed for SSL-VPN and SSH inbound to the bastion."
-  type        = list(string)
-  default     = ["0.0.0.0/0"]
 
   validation {
-    condition     = length(var.vpn_source_ranges) > 0 && alltrue([for cidr in var.vpn_source_ranges : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", cidr))])
-    error_message = "vpn_source_ranges must be a non-empty list of valid IPv4 CIDR blocks."
+    condition     = alltrue([for r in var.firewall_rules : contains(["INGRESS", "EGRESS"], r.direction)])
+    error_message = "Each rule direction must be INGRESS or EGRESS."
   }
-}
-
-variable "bastion_target_tags" {
-  description = "Network tags that identify the bastion VM(s) targeted by the VPN inbound rule."
-  type        = list(string)
-  default     = ["bastion"]
 
   validation {
-    condition     = length(var.bastion_target_tags) > 0 && alltrue([for t in var.bastion_target_tags : length(t) > 0])
-    error_message = "bastion_target_tags must be a non-empty list of non-empty strings."
+    condition     = alltrue([for r in var.firewall_rules : length(r.allow) > 0 || length(r.deny) > 0])
+    error_message = "Each firewall rule must have at least one allow or deny block."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in var.firewall_rules :
+      alltrue([for cidr in r.source_ranges : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", cidr))])
+    ])
+    error_message = "All source_ranges entries must be valid IPv4 CIDR blocks (e.g. \"10.0.0.0/8\")."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in var.firewall_rules :
+      alltrue([for cidr in r.destination_ranges : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", cidr))])
+    ])
+    error_message = "All destination_ranges entries must be valid IPv4 CIDR blocks (e.g. \"0.0.0.0/0\")."
   }
 }
 

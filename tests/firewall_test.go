@@ -23,6 +23,41 @@ import (
 
 const validNetwork = "https://www.googleapis.com/compute/v1/projects/stratum-dev-sandbox/global/networks/stratum-dev-vpc"
 
+// sampleRules returns a valid set of firewall_rules covering INGRESS and EGRESS for positive tests.
+func sampleRules() []interface{} {
+	return []interface{}{
+		map[string]interface{}{
+			"name":        "allow-internal",
+			"direction":   "INGRESS",
+			"priority":    float64(1000),
+			"description": "Allow internal STRATUM service communication",
+			"allow": []interface{}{
+				map[string]interface{}{"protocol": "tcp", "ports": []interface{}{"22", "830", "57400"}},
+				map[string]interface{}{"protocol": "udp", "ports": []interface{}{"161", "162"}},
+			},
+			"deny":               []interface{}{},
+			"source_ranges":      []interface{}{"10.100.0.0/24"},
+			"destination_ranges": []interface{}{},
+			"source_tags":        []interface{}{},
+			"target_tags":        []interface{}{},
+		},
+		map[string]interface{}{
+			"name":        "allow-egress-https",
+			"direction":   "EGRESS",
+			"priority":    float64(1000),
+			"description": "Allow HTTPS egress",
+			"allow": []interface{}{
+				map[string]interface{}{"protocol": "tcp", "ports": []interface{}{"443"}},
+			},
+			"deny":               []interface{}{},
+			"source_ranges":      []interface{}{},
+			"destination_ranges": []interface{}{"0.0.0.0/0"},
+			"source_tags":        []interface{}{},
+			"target_tags":        []interface{}{},
+		},
+	}
+}
+
 func moduleDir(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -68,16 +103,15 @@ func printReport(t *testing.T, rows [][]string) {
 	}
 }
 
+// TestFirewallValidate verifies that tofu validate succeeds for a valid set of rules.
 func TestFirewallValidate(t *testing.T) {
 	t.Parallel()
 	opts := tofuOptions(t, map[string]interface{}{
-		"environment":            "dev",
-		"project_id":             "stratum-dev-sandbox",
-		"name_prefix":            "stratum-dev",
-		"network":                validNetwork,
-		"internal_source_ranges": []interface{}{"10.100.0.0/24"},
-		"vpn_source_ranges":      []interface{}{"203.0.113.0/24"},
-		"bastion_target_tags":    []interface{}{"bastion"},
+		"environment":    "dev",
+		"project_id":     "stratum-dev-sandbox",
+		"name_prefix":    "stratum-dev",
+		"network":        validNetwork,
+		"firewall_rules": sampleRules(),
 	})
 	terraform.Init(t, opts)
 	_, err := terraform.RunTerraformCommandE(t, opts, "validate")
@@ -89,6 +123,27 @@ func TestFirewallValidate(t *testing.T) {
 	require.NoError(t, err, "tofu validate must pass for valid inputs")
 }
 
+// TestFirewallEmptyRulesValidate verifies that validate succeeds with firewall_rules=[].
+func TestFirewallEmptyRulesValidate(t *testing.T) {
+	t.Parallel()
+	opts := tofuOptions(t, map[string]interface{}{
+		"environment":    "dev",
+		"project_id":     "stratum-dev-sandbox",
+		"name_prefix":    "stratum-dev",
+		"network":        validNetwork,
+		"firewall_rules": []interface{}{},
+	})
+	terraform.Init(t, opts)
+	_, err := terraform.RunTerraformCommandE(t, opts, "validate")
+	result, detail := "✅ PASS", "validate passes with empty firewall_rules"
+	if err != nil {
+		result, detail = "❌ FAIL", err.Error()
+	}
+	printReport(t, [][]string{{"FirewallEmptyRulesValidate", result, detail}})
+	require.NoError(t, err, "tofu validate must pass with firewall_rules=[]")
+}
+
+// TestFirewallRejectsInvalidEnvironment verifies that an invalid environment is rejected.
 func TestFirewallRejectsInvalidEnvironment(t *testing.T) {
 	t.Parallel()
 	opts := tofuOptions(t, map[string]interface{}{
@@ -106,6 +161,7 @@ func TestFirewallRejectsInvalidEnvironment(t *testing.T) {
 	assert.Error(t, err, "must reject environment='production'")
 }
 
+// TestFirewallRejectsInvalidNamePrefix verifies that a name_prefix starting with a digit is rejected.
 func TestFirewallRejectsInvalidNamePrefix(t *testing.T) {
 	t.Parallel()
 	opts := tofuOptions(t, map[string]interface{}{
@@ -123,42 +179,111 @@ func TestFirewallRejectsInvalidNamePrefix(t *testing.T) {
 	assert.Error(t, err, "must reject name_prefix='1bad'")
 }
 
-func TestFirewallRejectsInvalidInternalSourceRanges(t *testing.T) {
+// TestFirewallRejectsInvalidDirection verifies that an invalid direction is rejected.
+func TestFirewallRejectsInvalidDirection(t *testing.T) {
 	t.Parallel()
 	opts := tofuOptions(t, map[string]interface{}{
-		"environment":            "dev",
-		"project_id":             "stratum-dev-sandbox",
-		"name_prefix":            "stratum-dev",
-		"network":                validNetwork,
-		"internal_source_ranges": []interface{}{"not-a-cidr"},
+		"environment": "dev",
+		"project_id":  "stratum-dev-sandbox",
+		"name_prefix": "stratum-dev",
+		"network":     validNetwork,
+		"firewall_rules": []interface{}{
+			map[string]interface{}{
+				"name":      "bad-rule",
+				"direction": "BIDIRECTIONAL",
+				"allow":     []interface{}{map[string]interface{}{"protocol": "tcp", "ports": []interface{}{"22"}}},
+			},
+		},
 	})
 	_, err := terraform.InitAndPlanE(t, opts)
-	result, detail := "✅ PASS", "plan correctly rejected invalid CIDR in internal_source_ranges"
+	result, detail := "✅ PASS", "plan correctly rejected invalid direction"
 	if err == nil {
 		result, detail = "❌ FAIL", "plan should have failed"
 	}
-	printReport(t, [][]string{{"FirewallRejectsInvalidInternalSourceRanges", result, detail}})
-	assert.Error(t, err, "must reject internal_source_ranges=[\"not-a-cidr\"]")
+	printReport(t, [][]string{{"FirewallRejectsInvalidDirection", result, detail}})
+	assert.Error(t, err, "must reject direction='BIDIRECTIONAL'")
 }
 
-func TestFirewallRejectsEmptyBastionTargetTags(t *testing.T) {
+// TestFirewallRejectsRuleWithNoAllowNoDeny verifies that a rule without allow or deny is rejected.
+func TestFirewallRejectsRuleWithNoAllowNoDeny(t *testing.T) {
 	t.Parallel()
 	opts := tofuOptions(t, map[string]interface{}{
-		"environment":         "dev",
-		"project_id":          "stratum-dev-sandbox",
-		"name_prefix":         "stratum-dev",
-		"network":             validNetwork,
-		"bastion_target_tags": []interface{}{},
+		"environment": "dev",
+		"project_id":  "stratum-dev-sandbox",
+		"name_prefix": "stratum-dev",
+		"network":     validNetwork,
+		"firewall_rules": []interface{}{
+			map[string]interface{}{
+				"name":          "bad-rule",
+				"direction":     "INGRESS",
+				"allow":         []interface{}{},
+				"deny":          []interface{}{},
+				"source_ranges": []interface{}{"10.0.0.0/8"},
+			},
+		},
 	})
 	_, err := terraform.InitAndPlanE(t, opts)
-	result, detail := "✅ PASS", "plan correctly rejected empty bastion_target_tags"
+	result, detail := "✅ PASS", "plan correctly rejected rule with no allow or deny"
 	if err == nil {
 		result, detail = "❌ FAIL", "plan should have failed"
 	}
-	printReport(t, [][]string{{"FirewallRejectsEmptyBastionTargetTags", result, detail}})
-	assert.Error(t, err, "must reject bastion_target_tags=[]")
+	printReport(t, [][]string{{"FirewallRejectsRuleWithNoAllowNoDeny", result, detail}})
+	assert.Error(t, err, "must reject rule with neither allow nor deny")
 }
 
+// TestFirewallRejectsInvalidSourceCidr verifies that an invalid CIDR in source_ranges is rejected.
+func TestFirewallRejectsInvalidSourceCidr(t *testing.T) {
+	t.Parallel()
+	opts := tofuOptions(t, map[string]interface{}{
+		"environment": "dev",
+		"project_id":  "stratum-dev-sandbox",
+		"name_prefix": "stratum-dev",
+		"network":     validNetwork,
+		"firewall_rules": []interface{}{
+			map[string]interface{}{
+				"name":          "bad-cidr",
+				"direction":     "INGRESS",
+				"allow":         []interface{}{map[string]interface{}{"protocol": "tcp", "ports": []interface{}{"22"}}},
+				"source_ranges": []interface{}{"not-a-cidr"},
+			},
+		},
+	})
+	_, err := terraform.InitAndPlanE(t, opts)
+	result, detail := "✅ PASS", "plan correctly rejected invalid CIDR in source_ranges"
+	if err == nil {
+		result, detail = "❌ FAIL", "plan should have failed"
+	}
+	printReport(t, [][]string{{"FirewallRejectsInvalidSourceCidr", result, detail}})
+	assert.Error(t, err, "must reject invalid CIDR in source_ranges")
+}
+
+// TestFirewallRejectsInvalidRuleName verifies that a rule name starting with a digit is rejected.
+func TestFirewallRejectsInvalidRuleName(t *testing.T) {
+	t.Parallel()
+	opts := tofuOptions(t, map[string]interface{}{
+		"environment": "dev",
+		"project_id":  "stratum-dev-sandbox",
+		"name_prefix": "stratum-dev",
+		"network":     validNetwork,
+		"firewall_rules": []interface{}{
+			map[string]interface{}{
+				"name":          "1bad-rule-name",
+				"direction":     "INGRESS",
+				"allow":         []interface{}{map[string]interface{}{"protocol": "tcp", "ports": []interface{}{"22"}}},
+				"source_ranges": []interface{}{"10.0.0.0/8"},
+			},
+		},
+	})
+	_, err := terraform.InitAndPlanE(t, opts)
+	result, detail := "✅ PASS", "plan correctly rejected rule name starting with digit"
+	if err == nil {
+		result, detail = "❌ FAIL", "plan should have failed"
+	}
+	printReport(t, [][]string{{"FirewallRejectsInvalidRuleName", result, detail}})
+	assert.Error(t, err, "must reject rule name='1bad-rule-name'")
+}
+
+// TestNoTerraformBinary verifies that no .tf file references the `terraform` binary.
 func TestNoTerraformBinary(t *testing.T) {
 	t.Parallel()
 	tfFiles, _ := filepath.Glob("../*.tf")

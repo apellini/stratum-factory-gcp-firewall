@@ -1,73 +1,43 @@
 # stratum-factory-gcp-firewall/main.tf
 #
-# FACTORY MODULE — GCP firewall rules for STRATUM service communication.
+# FACTORY MODULE — GCP firewall rules.
 #
 # STATELESS & INPUT-ONLY. State owned by the calling Wrapper.
+# All rules are defined via the firewall_rules input variable.
 # Consumed by the Wrapper as:
 #   source = "git::https://github.com/apellini/stratum-factory-gcp-firewall.git?ref=v<semver>"
 
-# ── Internal allow: STRATUM service communication ─────────────────────────────
-# gNMI gRPC/TLS 57400 (Collector → devices)
-# SNMP UDP 161/162
-# SSH/NETCONF TCP 22/830
-resource "google_compute_firewall" "internal_allow" {
+# ── Firewall rules ────────────────────────────────────────────────────────────
+# Creates one google_compute_firewall resource per entry in var.firewall_rules.
+# When firewall_rules is empty (the default), no firewall resources are created.
+resource "google_compute_firewall" "rule" {
+  for_each = { for r in var.firewall_rules : r.name => r }
+
   project     = var.project_id
-  name        = "${var.name_prefix}-allow-internal"
+  name        = "${var.name_prefix}-${each.value.name}"
   network     = var.network
-  direction   = "INGRESS"
-  priority    = 1000
-  description = "Allow STRATUM service communication: gNMI (57400), SNMP (161/162), SSH (22), NETCONF (830)"
+  direction   = each.value.direction
+  priority    = each.value.priority
+  description = each.value.description
 
-  allow {
-    protocol = "tcp"
-    ports    = ["22", "830", "57400"]
+  dynamic "allow" {
+    for_each = each.value.allow
+    content {
+      protocol = allow.value.protocol
+      ports    = length(allow.value.ports) > 0 ? allow.value.ports : null
+    }
   }
 
-  allow {
-    protocol = "udp"
-    ports    = ["161", "162"]
+  dynamic "deny" {
+    for_each = each.value.deny
+    content {
+      protocol = deny.value.protocol
+      ports    = length(deny.value.ports) > 0 ? deny.value.ports : null
+    }
   }
 
-  source_ranges = var.internal_source_ranges
-}
-
-# ── VPN/SSH inbound to bastion (D-ENV-13 OpenConnect bastion) ─────────────────
-resource "google_compute_firewall" "vpn_inbound" {
-  project     = var.project_id
-  name        = "${var.name_prefix}-allow-vpn-inbound"
-  network     = var.network
-  direction   = "INGRESS"
-  priority    = 1000
-  description = "Allow SSL-VPN and SSH inbound to the bastion (D-ENV-13)"
-
-  allow {
-    protocol = "tcp"
-    ports    = ["22", "443"]
-  }
-
-  allow {
-    protocol = "udp"
-    ports    = ["443"]
-  }
-
-  source_ranges = var.vpn_source_ranges
-  target_tags   = var.bastion_target_tags
-}
-
-# ── Egress HTTPS: external API calls ─────────────────────────────────────────
-# LiteLLM → Mistral/Anthropic/OpenAI; modules → Azure ARM API
-resource "google_compute_firewall" "egress_https" {
-  project     = var.project_id
-  name        = "${var.name_prefix}-allow-egress-https"
-  network     = var.network
-  direction   = "EGRESS"
-  priority    = 1000
-  description = "Allow HTTPS egress: LiteLLM → external AI APIs, OpenTofu → Azure ARM"
-
-  allow {
-    protocol = "tcp"
-    ports    = ["443"]
-  }
-
-  destination_ranges = ["0.0.0.0/0"]
+  source_ranges      = length(each.value.source_ranges) > 0 ? each.value.source_ranges : null
+  destination_ranges = length(each.value.destination_ranges) > 0 ? each.value.destination_ranges : null
+  source_tags        = length(each.value.source_tags) > 0 ? each.value.source_tags : null
+  target_tags        = length(each.value.target_tags) > 0 ? each.value.target_tags : null
 }
