@@ -1,37 +1,24 @@
 # stratum-factory-gcp-firewall/outputs.tf
+#
+# FACTORY MODULE outputs — documented for humans and RAG.
+# All outputs include type, purpose, and example value.
 
-output "firewall_internal_allow_id" {
+output "firewall_rule_ids" {
   description = <<-EOT
-    ID of the internal-allow firewall rule.
-    Type: string. Example: "projects/stratum-dev-sandbox/global/firewalls/stratum-dev-allow-internal"
+    Map of firewall rule logical names to GCP resource IDs.
+    Type: map(string).
+    Example: { "allow-internal" = "projects/stratum-dev-sandbox/global/firewalls/stratum-dev-allow-internal" }
+    Keys match the name attributes in the firewall_rules input variable.
   EOT
-  value       = google_compute_firewall.internal_allow.id
+  value = { for name, rule in google_compute_firewall.rule : name => rule.id }
 }
 
-output "firewall_vpn_inbound_id" {
+output "firewall_rule_names" {
   description = <<-EOT
-    ID of the vpn-inbound firewall rule.
-    Type: string. Example: "projects/stratum-dev-sandbox/global/firewalls/stratum-dev-allow-vpn-inbound"
+    Map of firewall rule logical names to GCP resource names.
+    Type: map(string).
+    Example: { "allow-internal" = "stratum-dev-allow-internal" }
+    Keys match the name attributes in the firewall_rules input variable.
   EOT
-  value       = google_compute_firewall.vpn_inbound.id
-}
-
-output "firewall_egress_https_id" {
-  description = <<-EOT
-    ID of the egress-https firewall rule.
-    Type: string. Example: "projects/stratum-dev-sandbox/global/firewalls/stratum-dev-allow-egress-https"
-  EOT
-  value       = google_compute_firewall.egress_https.id
-}
-
-output "firewall_names" {
-  description = <<-EOT
-    List of all firewall rule names created by this module.
-    Type: list(string). Example: ["stratum-dev-allow-internal", "stratum-dev-allow-vpn-inbound", "stratum-dev-allow-egress-https"]
-  EOT
-  value = [
-    google_compute_firewall.internal_allow.name,
-    google_compute_firewall.vpn_inbound.name,
-    google_compute_firewall.egress_https.name,
-  ]
+  value = { for name, rule in google_compute_firewall.rule : name => rule.name }
 }

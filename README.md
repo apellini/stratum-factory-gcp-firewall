@@ -1,121 +1,101 @@
-# stratum-factory-gcp-firewall
+# Factory Module: `stratum-factory-gcp-firewall`
 
-**STRATUM Factory module — GCP firewall rules for service communication.**
+Provisions GCP firewall rules for the STRATUM platform.
 
-Creates three GCP firewall rules for STRATUM service communication: internal service
-traffic (gNMI/SNMP/SSH/NETCONF), VPN/SSH inbound to bastion (D-ENV-13), and HTTPS
-egress for external API calls (LiteLLM → AI providers, OpenTofu → Azure ARM).
+## Purpose
 
-Part of the STRATUM platform IaC architecture. Consumed by the STRATUM Wrapper, which
-computes all inputs from YAML descriptors — this module is **stateless and input-only**.
-
----
+Creates one `google_compute_firewall` resource per entry in the `firewall_rules` input.
+All rules, ports, protocols, source/destination ranges, and priorities are fully configurable
+via input — no ports or rules are baked in. When `firewall_rules` is empty (the default),
+no firewall resources are created.
 
 ## Usage
 
 ```hcl
-module "gcp_firewall" {
-  source = "git::https://github.com/apellini/stratum-factory-gcp-firewall.git?ref=v0.1.0"
+module "dev_firewall" {
+  source = "git::https://github.com/apellini/stratum-factory-gcp-firewall.git?ref=v0.2.0"
 
   environment = "dev"
   project_id  = "stratum-dev-sandbox"
   name_prefix = "stratum-dev"
-  network     = "https://www.googleapis.com/compute/v1/projects/stratum-dev-sandbox/global/networks/stratum-dev-vpc"
+  network     = module.dev_vpc.vpc_self_link
+  tags        = { environment = "dev", managed_by = "opentofu" }
 
-  # Optional — defaults shown
-  internal_source_ranges = ["10.0.0.0/8"]
-  vpn_source_ranges      = ["0.0.0.0/0"]
-  bastion_target_tags    = ["bastion"]
-
-  tags = {
-    environment = "dev"
-    managed-by  = "opentofu"
-    module      = "stratum-factory-gcp-firewall"
-  }
+  firewall_rules = [
+    {
+      name        = "allow-internal"
+      direction   = "INGRESS"
+      description = "Allow internal STRATUM service communication"
+      allow = [
+        { protocol = "tcp", ports = ["22", "830", "57400"] },
+        { protocol = "udp", ports = ["161", "162"] },
+      ]
+      source_ranges = ["10.100.0.0/24"]
+    },
+    {
+      name      = "allow-vpn-inbound"
+      direction = "INGRESS"
+      allow = [
+        { protocol = "tcp", ports = ["22", "443"] },
+        { protocol = "udp", ports = ["443"] },
+      ]
+      source_ranges = ["0.0.0.0/0"]
+      target_tags   = ["bastion"]
+    },
+    {
+      name        = "allow-egress-https"
+      direction   = "EGRESS"
+      description = "Allow HTTPS egress to external APIs"
+      allow       = [{ protocol = "tcp", ports = ["443"] }]
+      destination_ranges = ["0.0.0.0/0"]
+    },
+  ]
 }
 ```
 
----
-
-## Firewall rules created
-
-| Rule | Direction | Ports | Source / Destination | Purpose |
-|------|-----------|-------|---------------------|---------|
-| `<name_prefix>-allow-internal` | INGRESS | TCP 22, 830, 57400 / UDP 161, 162 | `internal_source_ranges` | STRATUM service communication: SSH, NETCONF, gNMI, SNMP |
-| `<name_prefix>-allow-vpn-inbound` | INGRESS | TCP 22, 443 / UDP 443 | `vpn_source_ranges` → `bastion_target_tags` | OpenConnect SSL-VPN + SSH to bastion (D-ENV-13) |
-| `<name_prefix>-allow-egress-https` | EGRESS | TCP 443 | 0.0.0.0/0 | LiteLLM → external AI APIs; OpenTofu → Azure ARM |
-
----
-
 ## Inputs
 
-| Name | Type | Required | Default | Description |
-|------|------|----------|---------|-------------|
-| `environment` | `string` | yes | — | Deployment environment. Must be `dev`, `stage`, or `main`. |
-| `project_id` | `string` | yes | — | GCP project ID to deploy into. No whitespace. |
-| `name_prefix` | `string` | yes | — | Prefix for all resource names. 3–24 chars, starts with a letter, lowercase alphanumeric or hyphens. |
-| `network` | `string` | yes | — | Self-link URI of the VPC network. Must match `https://www.googleapis.com/compute/v1/projects/.../global/networks/...`. |
-| `internal_source_ranges` | `list(string)` | no | `["10.0.0.0/8"]` | CIDR ranges for internal STRATUM service communication. |
-| `vpn_source_ranges` | `list(string)` | no | `["0.0.0.0/0"]` | CIDR ranges for SSL-VPN and SSH inbound to bastion. |
-| `bastion_target_tags` | `list(string)` | no | `["bastion"]` | Network tags identifying the bastion VM(s). |
-| `tags` | `map(string)` | no | `{}` | Labels to apply to all resources. Keys and values must be non-empty. |
+| Name | Type | Required | Validation | Description |
+|------|------|----------|------------|-------------|
+| `environment` | `string` | yes | one of `dev`, `stage`, `main` | Deployment environment |
+| `project_id` | `string` | yes | non-empty, no whitespace | GCP project ID |
+| `name_prefix` | `string` | yes | 3–24 chars, lowercase alphanumeric/hyphens, starts with letter | Resource name prefix |
+| `network` | `string` | yes | valid GCP network self-link URI | VPC self-link (from vpc module output) |
+| `firewall_rules` | `list(object)` | optional (default `[]`) | see below | List of firewall rule definitions |
+| `tags` | `map(string)` | optional (default `{}`) | all keys/values non-empty | Labels applied to all resources |
 
----
+### `firewall_rules` object attributes
+
+| Attribute | Type | Default | Validation | Description |
+|-----------|------|---------|------------|-------------|
+| `name` | `string` | — | lowercase letters/digits/hyphens, starts with letter | Rule identifier (appended to `name_prefix`) |
+| `direction` | `string` | `"INGRESS"` | `INGRESS` or `EGRESS` | Traffic direction |
+| `priority` | `number` | `1000` | — | Rule priority |
+| `description` | `string` | `""` | — | Human-readable description |
+| `allow` | `list(object)` | `[]` | ≥1 allow or deny required | Allow blocks: `{ protocol, ports }` |
+| `deny` | `list(object)` | `[]` | ≥1 allow or deny required | Deny blocks: `{ protocol, ports }` |
+| `source_ranges` | `list(string)` | `[]` | valid IPv4 CIDRs | INGRESS: allowed source CIDRs |
+| `destination_ranges` | `list(string)` | `[]` | valid IPv4 CIDRs | EGRESS: allowed destination CIDRs |
+| `source_tags` | `list(string)` | `[]` | — | INGRESS: source network tags |
+| `target_tags` | `list(string)` | `[]` | — | Target network tags |
 
 ## Outputs
 
 | Name | Type | Description |
 |------|------|-------------|
-| `firewall_internal_allow_id` | `string` | ID of the internal-allow firewall rule. |
-| `firewall_vpn_inbound_id` | `string` | ID of the vpn-inbound firewall rule. |
-| `firewall_egress_https_id` | `string` | ID of the egress-https firewall rule. |
-| `firewall_names` | `list(string)` | List of all firewall rule names created by this module. |
+| `firewall_rule_ids` | `map(string)` | Map of rule logical names → GCP resource IDs |
+| `firewall_rule_names` | `map(string)` | Map of rule logical names → GCP resource names |
 
----
+## Factory rules applied
 
-## Factory rules checklist
-
-- [x] **Stateless** — no remote state reads, no `data` sources, no hardcoded values.
-- [x] **Input-only** — all configuration flows in via `variables.tf`; none is computed internally.
-- [x] **Validation blocks** — every variable has a `validation` block with a clear error message.
-- [x] **OpenTofu only** — `required_version >= 1.8.0`; no Terraform binary references.
-- [x] **Provider pinned** — `hashicorp/google ~> 6.0`.
-- [x] **Module at root** — no subdirectory nesting.
-- [x] **No secrets** — gitleaks scan enforced in CI; `.gitleaks.toml` configured.
-- [x] **Tests** — Terratest credential-free unit tests cover positive validate and all validation rejections.
-- [x] **Human + RAG docs** — inputs, outputs, and examples are explicit in this README.
-
----
+- **Stateless** — no local state, no remote state reads
+- **Input-only** — all configuration via `variables.tf`; no ports hardcoded
+- **Strict validation** — every variable has a `validation` block
+- **No secrets** — no sensitive values in code or outputs
+- **Documented for humans and RAG** — this README + inline comments
 
 ## Release
 
-Releases are git tags on this repo. The Wrapper pins a specific tag:
-
 ```hcl
-source = "git::https://github.com/apellini/stratum-factory-gcp-firewall.git?ref=v0.1.0"
+source = "git::https://github.com/apellini/stratum-factory-gcp-firewall.git?ref=v0.2.0"
 ```
-
-| Tag | Changes |
-|-----|---------|
-| `v0.1.0` | Initial release — three firewall rules: internal allow, VPN inbound (D-ENV-13), egress HTTPS. |
-
----
-
-## Development
-
-```bash
-# Format
-tofu fmt -recursive .
-
-# Init and validate (no credentials required)
-tofu init -backend=false -input=false
-tofu validate
-
-# Run tests (no credentials required)
-cd tests
-go mod tidy
-go test -v -timeout 10m ./...
-```
-
-CI runs on every PR and push (non-main): `lint`, `test`, and `secret-scan` workflows.
-All three must pass before merging.
